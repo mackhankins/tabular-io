@@ -1,8 +1,8 @@
 # tabular-io
 
-[![crates.io](https://img.shields.io/crates/v/tabular-io.svg)](https://crates.io/crates/tabular-io)
+[![crates.io](https://img.shields.io/crates/v/tabular-io)](https://crates.io/crates/tabular-io)
 [![docs.rs](https://img.shields.io/docsrs/tabular-io)](https://docs.rs/tabular-io)
-[![license](https://img.shields.io/crates/l/tabular-io.svg)](https://github.com/mackhankins/tabular-io/blob/main/LICENSE)
+[![license](https://img.shields.io/crates/l/tabular-io)](https://github.com/mackhankins/tabular-io/blob/main/LICENSE)
 
 A framework-agnostic, declarative engine for importing tabular data in Rust.
 
