@@ -1,6 +1,6 @@
 [package]
 name = "tabular-io"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 description = "A framework-agnostic, declarative engine for importing tabular data (CSV & XLSX): column mapping, typed coercion, validation, match/resolve, and chunked upserts."
