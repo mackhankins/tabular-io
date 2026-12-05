@@ -1,0 +1,25 @@
+[package]
+name = "tabular-io"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A framework-agnostic, declarative engine for importing tabular data (CSV & XLSX): column mapping, typed coercion, validation, match/resolve, and chunked upserts."
+license = "MIT"
+repository = "https://github.com/mackhankins/tabular-io"
+readme = "README.md"
+keywords = ["csv", "xlsx", "spreadsheet", "import", "tabular"]
+categories = ["parsing", "encoding"]
+
+[dependencies]
+async-trait = "0.1"
+calamine = { version = "0.39", features = ["chrono"] }
+chardetng = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+csv = "1"
+encoding_rs = "0.8"
+regex = "1"
+tokio = { version = "1", features = ["io-util"] }
+
+[dev-dependencies]
+rust_xlsxwriter = "0.92"
+tokio = { version = "1", features = ["io-util", "macros", "rt"] }
