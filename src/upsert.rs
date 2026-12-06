@@ -41,6 +41,12 @@ pub trait Upsert: Send + Sync {
     /// `keys`, positionally aligned: `out[i]` is `true` iff `keys[i]` already exists.
     /// The database's unique index — its collation — is the authority; the engine never
     /// compares keys itself, so a case-insensitive index just works.
+    ///
+    /// Decide existence **inside that query**, under the index's own collation — e.g.
+    /// select which of the passed-in `keys` the `IN (…)` matched and map that back to
+    /// each key's position. Do not fetch the stored key strings and compare them to
+    /// `keys` in Rust (such as `returned.contains(k)`): that comparison is
+    /// collation-blind and reintroduces the exact mismatch this signature exists to rule out.
     async fn existing(&self, keys: &[String]) -> Result<Vec<bool>, SinkError>;
 
     /// Upsert these rows (already deduped to the last occurrence per key, in order) as one

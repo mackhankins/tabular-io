@@ -47,7 +47,11 @@ dependency, so it drops into any application.
 ```toml
 [dependencies]
 tabular-io = "0.2"
+async-trait = "0.1"
 ```
+
+`async-trait` is needed to implement this crate's async traits (`RowSink`, `Upsert`,
+`Resolve`), as in the example below; `tabular-io` does not re-export it.
 
 ## Overview
 
@@ -120,6 +124,14 @@ block documents its own behavior.
 `0.2.x`. The import pipeline is stable and covered by an extensive test suite;
 export support is planned. Sources are currently read fully into memory (the
 runner accepts an `AsyncRead`, so streaming is a future refinement).
+
+### Migrating from 0.1
+
+`Upsert::existing` now returns `Vec<bool>` (one flag per input key, positionally
+aligned with the `keys` argument) instead of `HashSet<String>`. Port an
+implementation by testing each key's existence in the `SELECT` itself and
+returning the per-position booleans, rather than returning the matched key
+strings for the engine to compare.
 
 ## License
 
