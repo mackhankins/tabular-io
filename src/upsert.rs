@@ -24,9 +24,12 @@ pub trait Upsert: Send + Sync {
     /// the row as failed and excludes it from the batch.
     fn conflict_key(&self, row: &CoercedRow) -> Result<String, SinkError>;
 
-    /// Of these distinct keys, which already exist in the store. One
-    /// `SELECT key FROM … WHERE key IN (…)`.
-    async fn existing(&self, keys: &[String]) -> Result<HashSet<String>, SinkError>;
+    /// For each of these distinct keys, whether it already exists in the store — one
+    /// `SELECT key FROM … WHERE key IN (…)`. Return a `Vec<bool>` the **same length** as
+    /// `keys`, positionally aligned: `out[i]` is `true` iff `keys[i]` already exists.
+    /// The database's unique index — its collation — is the authority; the engine never
+    /// compares keys itself, so a case-insensitive index just works.
+    async fn existing(&self, keys: &[String]) -> Result<Vec<bool>, SinkError>;
 
     /// Upsert these rows (already deduped to the last occurrence per key, in order) as one
     /// multi-row `INSERT … ON CONFLICT DO UPDATE`. All-or-nothing. A failure is signalled
@@ -114,19 +117,29 @@ impl<U: Upsert> RowSink for UpsertSink<U> {
             };
         }
 
-        // Classify against the keys already in the store (one SELECT).
+        // Classify against the keys already in the store (one SELECT). The store reports
+        // existence positionally — `exists[i]` answers for `distinct[i]`, judged by the
+        // database's unique index — so the engine never compares a key it extracted
+        // against a key the database spelled, and the index's collation is the sole
+        // authority on existence.
         let distinct = distinct_keys(&keyed);
-        let existing = match self.0.existing(&distinct).await {
-            Ok(set) => set,
+        let exists = match self.0.existing(&distinct).await {
+            Ok(v) => v,
             Err(e) => return aborted_from(e, "existing() rejected a batch"),
         };
+        if exists.len() != distinct.len() {
+            return aborted("existing() returned the wrong number of flags".into());
+        }
+        let exists_by_key: std::collections::HashMap<&str, bool> =
+            distinct.iter().map(|k| k.as_str()).zip(exists).collect();
 
         // Classify every keyed row in order: a within-chunk repeat updates the first
         // occurrence, so it counts as Updated; otherwise Updated if the key is already in
         // the store, else Created. (Matches the per-row resolver's last-writer-wins.)
         let mut seen: HashSet<&str> = HashSet::new();
         for (i, key) in &keyed {
-            let outcome = if !seen.insert(key.as_str()) || existing.contains(key) {
+            let in_store = exists_by_key.get(key.as_str()).copied().unwrap_or(false);
+            let outcome = if !seen.insert(key.as_str()) || in_store {
                 RowOutcome::Updated
             } else {
                 RowOutcome::Created
@@ -222,12 +235,12 @@ mod tests {
             }
             Ok(email)
         }
-        async fn existing(&self, keys: &[String]) -> Result<HashSet<String>, SinkError> {
+        async fn existing(&self, keys: &[String]) -> Result<Vec<bool>, SinkError> {
             *self.existing_calls.lock().unwrap() += 1;
             if self.fail_existing {
                 return Err(SinkError::Abort("select failed".into()));
             }
-            Ok(keys.iter().filter(|k| self.seeded.contains(*k)).cloned().collect())
+            Ok(keys.iter().map(|k| self.seeded.contains(k)).collect())
         }
         async fn upsert(&self, rows: &[&CoercedRow]) -> Result<(), SinkError> {
             *self.upsert_calls.lock().unwrap() += 1;
@@ -380,5 +393,89 @@ mod tests {
             sink.write(row("Ann", "a@x.co")).await,
             Err(SinkError::Abort(_))
         ));
+    }
+
+    /// A store whose unique index is case-insensitive (like MySQL's default
+    /// collation): it seeds and judges existence on the lowercased key, and its
+    /// `conflict_key` returns that canonical (lowercased) form, honoring the Upsert
+    /// contract. Proves classification follows the store's verdict, not a Rust compare.
+    #[derive(Default)]
+    struct CiStore {
+        seeded: HashSet<String>, // stored already-lowercased
+        written: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Upsert for CiStore {
+        fn conflict_key(&self, row: &CoercedRow) -> Result<String, SinkError> {
+            Ok(row.text("email").unwrap().to_lowercase()) // canonical form
+        }
+        async fn existing(&self, keys: &[String]) -> Result<Vec<bool>, SinkError> {
+            Ok(keys.iter().map(|k| self.seeded.contains(k)).collect())
+        }
+        async fn upsert(&self, rows: &[&CoercedRow]) -> Result<(), SinkError> {
+            let mut w = self.written.lock().unwrap();
+            for r in rows {
+                w.push(r.text("email").unwrap().to_lowercase());
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn case_differing_incoming_key_classifies_updated_not_created() {
+        // Stored "foo@x.com"; incoming differs only in case. Canonical conflict_key +
+        // the store's own existence verdict => Updated (the old Rust `contains` compare
+        // would have wrongly said Created).
+        let store = CiStore {
+            seeded: ["foo@x.com".to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        let sink = UpsertSink(store);
+        let write = sink.write_chunk(vec![row("Foo", "Foo@X.com")]).await;
+
+        assert!(write.aborted.is_none());
+        assert_eq!(write.outcomes[0].as_ref().unwrap(), &RowOutcome::Updated);
+        assert_eq!(&*sink.0.written.lock().unwrap(), &["foo@x.com".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn case_differing_within_chunk_dupes_dedupe_to_one_write() {
+        // "Foo@x.com" and "foo@x.com" canonicalize to the same key, so they are ONE
+        // distinct key: first Created, repeat Updated, a single row written.
+        let sink = UpsertSink(CiStore::default()); // nothing seeded
+        let write = sink
+            .write_chunk(vec![row("First", "Foo@x.com"), row("Second", "foo@x.com")])
+            .await;
+
+        assert!(write.aborted.is_none());
+        assert_eq!(write.outcomes[0].as_ref().unwrap(), &RowOutcome::Created);
+        assert_eq!(write.outcomes[1].as_ref().unwrap(), &RowOutcome::Updated);
+        assert_eq!(sink.0.written.lock().unwrap().len(), 1);
+    }
+
+    /// A store that violates the positional contract by returning too few flags.
+    struct ShortStore;
+
+    #[async_trait::async_trait]
+    impl Upsert for ShortStore {
+        fn conflict_key(&self, row: &CoercedRow) -> Result<String, SinkError> {
+            Ok(row.text("email").unwrap().to_owned())
+        }
+        async fn existing(&self, _keys: &[String]) -> Result<Vec<bool>, SinkError> {
+            Ok(Vec::new()) // wrong length: fewer flags than distinct keys
+        }
+        async fn upsert(&self, _rows: &[&CoercedRow]) -> Result<(), SinkError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_sized_existing_result_aborts_the_chunk() {
+        let sink = UpsertSink(ShortStore);
+        let write = sink.write_chunk(vec![row("Ann", "a@x.co")]).await;
+
+        assert!(write.aborted.is_some());
+        assert!(write.outcomes.is_empty());
     }
 }
