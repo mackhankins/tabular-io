@@ -35,6 +35,13 @@ dependency, so it drops into any application.
 - **Structured outcome** — an `ImportReport` with created / updated / failed
   counts and capped per-row diagnostics.
 
+> **Upsert key collation.** When you use `UpsertSink`, created-vs-updated
+> classification is correct only when the conflict key's equality matches the
+> unique index's collation. On case-insensitive collations (MySQL's default),
+> return a normalized key from `conflict_key` — e.g. lowercase an email — so it
+> agrees with the index. A driver-aware adapter layer can apply this
+> automatically; the agnostic core leaves the choice to you.
+
 ## Installation
 
 ```toml
@@ -48,28 +55,60 @@ Implement two things — an `Importer` (what the data should become) and a
 `RowSink` (where rows go) — then run a source through an `ImportRunner`:
 
 ```rust,ignore
-use tabular_io::{ImportField, ImportRunner, Importer};
+use async_trait::async_trait;
+use std::sync::Mutex;
+use tabular_io::{
+    CoercedRow, ImportField, ImportRunner, Importer, RowOutcome, RowSink, SinkError,
+};
 
+// 1. Declare the target shape: each field's key, its coercer, and any rules.
 struct ContactsImporter;
 
 impl Importer for ContactsImporter {
     fn fields(&self) -> Vec<ImportField> {
-        // Declare each target field: its key, its coercer, and any rules.
-        // See `src/field.rs` and `src/coercer.rs` for the building blocks.
-        todo!()
+        vec![
+            ImportField::make("name").text().required(),
+            ImportField::make("email").email().required(),
+        ]
     }
 }
 
-// let report = ImportRunner::new(&ContactsImporter, &sink)
-//     .with_progress(&progress, 500) // optional: chunked progress callbacks
-//     .run_csv(csv_bytes.as_slice(), None)
-//     .await?;
-//
-// XLSX: pick a worksheet (or fall back to the first) and run it:
-// let sheet = tabular_io::resolve_sheet(&xlsx_bytes, Some("Contacts"));
-// let report = ImportRunner::new(&ContactsImporter, &sink)
-//     .run_xlsx(&xlsx_bytes, &sheet, None)
-//     .await?;
+// 2. Decide where rows go. A sink receives coerced, validated rows and returns an
+//    outcome per row; `write_chunk` has a default, so a simple sink implements `write`.
+#[derive(Default)]
+struct CollectingSink {
+    saved: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait]
+impl RowSink for CollectingSink {
+    async fn write(&self, row: CoercedRow) -> Result<RowOutcome, SinkError> {
+        let name = row.text("name").unwrap_or_default().to_owned();
+        let email = row.text("email").unwrap_or_default().to_owned();
+        self.saved.lock().unwrap().push((name, email));
+        Ok(RowOutcome::Created)
+    }
+}
+
+// 3. Run a source through the pipeline (inside an async context).
+async fn import(csv: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let sink = CollectingSink::default();
+    let report = ImportRunner::new(&ContactsImporter, &sink)
+        .run_csv(csv, None)
+        .await?;
+
+    println!(
+        "created={} updated={} failed={}",
+        report.created, report.updated, report.failed_count
+    );
+    Ok(())
+}
+
+// XLSX: pick a worksheet (or fall back to the first) and run it instead:
+//   let sheet = tabular_io::resolve_sheet(&xlsx_bytes, Some("Contacts"));
+//   let report = ImportRunner::new(&ContactsImporter, &sink)
+//       .run_xlsx(&xlsx_bytes, &sheet, None)
+//       .await?;
 ```
 
 Complete, runnable examples live in the crate's tests — `src/runner.rs` exercises

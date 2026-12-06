@@ -14,10 +14,22 @@ use crate::sink::{ChunkWrite, RowOutcome, RowSink};
 /// yours. [`UpsertSink`] wraps an implementation into a [`RowSink`], handling the
 /// dedupe, created-vs-updated accounting, and abort contract.
 ///
-/// The conflict key's equality must be **identical** across the key you extract, the keys
-/// [`existing`](Upsert::existing) returns, the key you write, and the database's unique
-/// index (same case-sensitivity / canonicalization) — otherwise classification is wrong
-/// and PostgreSQL can reject the batch for touching one row twice.
+/// The engine decides created-vs-updated from the existence verdict
+/// [`existing`](Upsert::existing) returns **positionally** — it never compares keys in
+/// Rust — so the database's unique index is the authority on existence across runs.
+/// Within a chunk, dedup collapses rows by the exact string [`conflict_key`](Upsert::conflict_key)
+/// returns, so that key must be the **canonical** form for your index's collation:
+/// on a case-insensitive index (MySQL's default) normalize it — e.g. lowercase an email —
+/// or two spellings of one key will both reach the write and collide (a hard error on
+/// PostgreSQL, a silent mis-attribution on MySQL). A driver-aware adapter can apply the
+/// right canonicalization automatically; the agnostic core leaves it to you.
+///
+/// ```ignore
+/// fn conflict_key(&self, row: &CoercedRow) -> Result<String, SinkError> {
+///     // Canonical form: matches a case-insensitive unique index on `email`.
+///     Ok(row.text("email").unwrap_or_default().to_lowercase())
+/// }
+/// ```
 #[async_trait::async_trait]
 pub trait Upsert: Send + Sync {
     /// The natural key a row conflicts on (the unique column's value). Rejecting records
