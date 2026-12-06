@@ -1,2 +1,9 @@
 /target
 Cargo.lock
+
+# Superpowers workflow artifacts (specs, plans, SDD ledger)
+.superpowers/
+docs/superpowers/
+
+# Solo workspace config
+solo.yml
