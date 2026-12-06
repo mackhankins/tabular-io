@@ -413,13 +413,15 @@ mod tests {
         ));
     }
 
-    /// A store whose unique index is case-insensitive (like MySQL's default
-    /// collation): it seeds and judges existence on the lowercased key, and its
+    /// A store whose unique index is case-insensitive (like MySQL's default collation):
+    /// it judges existence case-insensitively and may hold a different spelling
+    /// (`Foo@X.com`) than the canonical key the engine extracts (`foo@x.com`). Its
     /// `conflict_key` returns that canonical (lowercased) form, honoring the Upsert
-    /// contract. Proves classification follows the store's verdict, not a Rust compare.
+    /// contract. Proves classification follows the store's positional verdict, not a Rust
+    /// compare of the engine's key against the store's spelling.
     #[derive(Default)]
     struct CiStore {
-        seeded: HashSet<String>, // stored already-lowercased
+        seeded: HashSet<String>, // stored in the DB's own (possibly mixed-case) spelling
         written: Mutex<Vec<String>>,
     }
 
@@ -429,7 +431,12 @@ mod tests {
             Ok(row.text("email").unwrap().to_lowercase()) // canonical form
         }
         async fn existing(&self, keys: &[String]) -> Result<Vec<bool>, SinkError> {
-            Ok(keys.iter().map(|k| self.seeded.contains(k)).collect())
+            // Case-insensitive match, like a CI collation: stored "Foo@X.com" satisfies
+            // query "foo@x.com". The store — not a Rust `==` — decides existence.
+            Ok(keys
+                .iter()
+                .map(|k| self.seeded.iter().any(|s| s.eq_ignore_ascii_case(k)))
+                .collect())
         }
         async fn upsert(&self, rows: &[&CoercedRow]) -> Result<(), SinkError> {
             let mut w = self.written.lock().unwrap();
@@ -442,15 +449,17 @@ mod tests {
 
     #[tokio::test]
     async fn case_differing_incoming_key_classifies_updated_not_created() {
-        // Stored "foo@x.com"; incoming differs only in case. Canonical conflict_key +
-        // the store's own existence verdict => Updated (the old Rust `contains` compare
-        // would have wrongly said Created).
+        // The store holds "Foo@X.com"; the incoming row canonicalizes to the lowercase
+        // "foo@x.com" — a DIFFERENT spelling. The store judges existence case-insensitively
+        // (CI collation) and says it exists, so the engine's positional verdict => Updated.
+        // The old `existing.contains(key)` compared the canonical "foo@x.com" against the
+        // stored spelling "Foo@X.com" and would have wrongly classified it Created.
         let store = CiStore {
-            seeded: ["foo@x.com".to_string()].into_iter().collect(),
+            seeded: ["Foo@X.com".to_string()].into_iter().collect(),
             ..Default::default()
         };
         let sink = UpsertSink(store);
-        let write = sink.write_chunk(vec![row("Foo", "Foo@X.com")]).await;
+        let write = sink.write_chunk(vec![row("Foo", "FOO@x.com")]).await;
 
         assert!(write.aborted.is_none());
         assert_eq!(write.outcomes[0].as_ref().unwrap(), &RowOutcome::Updated);
