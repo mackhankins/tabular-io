@@ -46,7 +46,7 @@ dependency, so it drops into any application.
 
 ```toml
 [dependencies]
-tabular-io = "0.1"
+tabular-io = "0.2"
 ```
 
 ## Overview
@@ -117,7 +117,7 @@ block documents its own behavior.
 
 ## Status
 
-`0.1.x`. The import pipeline is stable and covered by an extensive test suite;
+`0.2.x`. The import pipeline is stable and covered by an extensive test suite;
 export support is planned. Sources are currently read fully into memory (the
 runner accepts an `AsyncRead`, so streaming is a future refinement).
 
