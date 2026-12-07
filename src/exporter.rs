@@ -11,6 +11,7 @@ pub struct ExportColumn<T> {
 
 pub struct Exporter<T> {
     columns: Vec<ExportColumn<T>>,
+    escape_csv_formulas: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +21,7 @@ pub struct ExportRecord {
 
 impl<T> Exporter<T> {
     pub fn new() -> Self {
-        Exporter { columns: Vec::new() }
+        Exporter { columns: Vec::new(), escape_csv_formulas: false }
     }
 
     /// Declare a column: its field key, its header label, and a closure that pulls
@@ -38,6 +39,21 @@ impl<T> Exporter<T> {
             extract: Box::new(extract),
         });
         self
+    }
+
+    /// Opt in to CSV formula-injection escaping (default **off**). When on, CSV
+    /// fields that begin with a formula trigger (`= + - @`, tab, CR, LF, or their
+    /// full-width forms) and are not a plain number are prefixed with `'` so a
+    /// spreadsheet treats them as text. No effect on XLSX output (its string cells
+    /// are never evaluated as formulas). Leaving this off writes every field
+    /// verbatim, which preserves exact round-tripping.
+    pub fn escape_csv_formulas(mut self, yes: bool) -> Self {
+        self.escape_csv_formulas = yes;
+        self
+    }
+
+    pub(crate) fn escapes_csv_formulas(&self) -> bool {
+        self.escape_csv_formulas
     }
 
     pub fn headers(&self) -> Vec<&str> {
@@ -137,5 +153,28 @@ mod tests {
     #[test]
     fn freeze_accepts_valid() {
         assert!(exporter().freeze().is_ok());
+    }
+
+    #[test]
+    fn escape_csv_formulas_defaults_to_false() {
+        assert!(!exporter().escapes_csv_formulas());
+    }
+
+    #[test]
+    fn escape_csv_formulas_setter_sets_flag() {
+        assert!(exporter().escape_csv_formulas(true).escapes_csv_formulas());
+    }
+
+    #[test]
+    fn escape_csv_formulas_chains_with_column_in_any_order() {
+        let before_column = Exporter::<User>::new()
+            .escape_csv_formulas(true)
+            .column("name", "Name", |u: &User| u.name.as_str().into());
+        assert!(before_column.escapes_csv_formulas());
+
+        let after_column = Exporter::<User>::new()
+            .column("name", "Name", |u: &User| u.name.as_str().into())
+            .escape_csv_formulas(true);
+        assert!(after_column.escapes_csv_formulas());
     }
 }

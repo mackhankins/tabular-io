@@ -156,7 +156,9 @@ export_contacts`).
 
 ### Security: CSV formula injection
 
-`tabular-io` writes CSV fields verbatim; it does **not** prefix or escape values beginning with `=`, `+`, `-`, or `@`. If you export untrusted data as CSV and users open it in a spreadsheet app, such a value can be interpreted as a formula ("CSV injection"). Escaping by default would corrupt legitimate data (negative numbers, phone numbers, strings meant to contain `=`) and break re-import round-tripping, so mitigation is left to the caller — e.g. prefix risky values with a leading apostrophe inside your column extractor, or export XLSX, whose string cells are not evaluated as formulas.
+By default, `tabular-io` writes CSV fields verbatim; it does **not** prefix or escape values beginning with `=`, `+`, `-`, or `@`. If you export untrusted data as CSV and users open it in a spreadsheet app, such a value can be interpreted as a formula ("CSV injection"). Escaping by default would corrupt legitimate data (negative numbers, phone numbers, strings meant to contain `=`) and break re-import round-tripping, so this stays off unless you opt in.
+
+Call `Exporter::escape_csv_formulas(true)` to turn it on. When enabled, a CSV field (header or data) is prefixed with a leading apostrophe `'` if it starts with a formula trigger (`=`, `+`, `-`, `@`, tab, CR, LF, or their full-width forms) **and** is not a plain number (`^-?\d+(\.\d+)?$`) — so `-5` and `3.14` pass through untouched, while `=cmd` becomes `'=cmd`. The flag only affects CSV output; XLSX string cells are never evaluated as formulas, so `run_xlsx` ignores it.
 
 ## Status
 

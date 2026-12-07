@@ -37,7 +37,7 @@ impl<'a, T: Send> ExportRunner<'a, T> {
         let tick_every = progress.map(|(_, n)| n).unwrap_or(usize::MAX);
         let progress = progress.map(|(p, _)| p);
 
-        let mut enc = CsvEncoder::new();
+        let mut enc = CsvEncoder::new(exporter.escapes_csv_formulas());
         let mut total: u64 = 0;
         let mut rows_flushed: u64 = 0;
         let mut bytes: u64 = 0;
@@ -429,6 +429,37 @@ mod tests {
         }
         assert_eq!(report.rows_flushed, 2);
         assert_eq!(report.total, 2);
+    }
+
+    struct Row;
+
+    #[tokio::test]
+    async fn escape_csv_formulas_opt_in_prefixes_formula_cell() {
+        let exp = Exporter::<Row>::new()
+            .column("f", "Formula", |_: &Row| "=1+1".into())
+            .escape_csv_formulas(true);
+        let mut src: VecSourceRow = VecSourceRow { pages: vec![vec![Row]] };
+        let mut out: Vec<u8> = Vec::new();
+        let report = ExportRunner::new(&exp, &mut src).run_csv(&mut out).await.unwrap();
+        assert_eq!(report.outcome, ExportOutcome::Completed);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("'=1+1"), "expected escaped formula in: {text:?}");
+
+        // Same exporter definition but without the flag emits the field verbatim.
+        let exp_off = Exporter::<Row>::new().column("f", "Formula", |_: &Row| "=1+1".into());
+        let mut src_off: VecSourceRow = VecSourceRow { pages: vec![vec![Row]] };
+        let mut out_off: Vec<u8> = Vec::new();
+        ExportRunner::new(&exp_off, &mut src_off).run_csv(&mut out_off).await.unwrap();
+        let text_off = String::from_utf8(out_off).unwrap();
+        assert!(text_off.contains("=1+1") && !text_off.contains("'=1+1"));
+    }
+
+    struct VecSourceRow { pages: Vec<Vec<Row>> }
+    #[async_trait]
+    impl RowSource<Row> for VecSourceRow {
+        async fn next_chunk(&mut self) -> Result<Vec<Row>, SourceError> {
+            if self.pages.is_empty() { Ok(Vec::new()) } else { Ok(self.pages.remove(0)) }
+        }
     }
 
     #[cfg(feature = "xlsx-export")]
