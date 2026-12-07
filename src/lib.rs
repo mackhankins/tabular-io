@@ -46,3 +46,6 @@ pub use resolve::{Resolution, Resolve, ResolvingSink};
 
 pub mod upsert;
 pub use upsert::{Upsert, UpsertSink};
+
+pub mod export_value;
+pub use export_value::ExportValue;
