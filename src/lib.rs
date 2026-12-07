@@ -55,3 +55,6 @@ pub use exporter::{ExportColumn, Exporter};
 
 pub mod export_source;
 pub use export_source::{RowSource, SourceError};
+
+pub mod export_error;
+pub use export_error::{ExportAbort, ExportOutcome, ExportReport};
