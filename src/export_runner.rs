@@ -2,7 +2,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::csv_export::CsvEncoder;
 use crate::export_error::{ExportAbort, ExportOutcome, ExportReport};
-use crate::export_source::{RowSource, SourceError};
+use crate::export_source::RowSource;
 use crate::exporter::Exporter;
 use crate::runner::{Progress, ProgressSnapshot};
 
@@ -69,8 +69,6 @@ impl<'a, T: Send> ExportRunner<'a, T> {
             // BEFORE awaiting the write, so the future stays Send without T: Sync.
             let records: Vec<_> = page.iter().map(|r| exporter.render(r)).collect();
             let page_rows = records.len() as u64;
-            total += page_rows;
-            since_tick += page_rows as usize;
 
             let buf = match enc.encode_page(&records) {
                 Ok(b) => b,
@@ -79,6 +77,8 @@ impl<'a, T: Send> ExportRunner<'a, T> {
                     return Ok(aborted(total, rows_flushed, format!("csv encode failed: {e}")));
                 }
             };
+            total += page_rows;
+            since_tick += page_rows as usize;
             if let Err(e) = out.write_all(&buf).await {
                 report_progress(progress, total).await;
                 return Ok(aborted(total, rows_flushed, format!("write failed: {e}")));
@@ -128,7 +128,7 @@ fn aborted(total: u64, rows_flushed: u64, reason: String) -> ExportReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export_value::ExportValue;
+    use crate::export_source::SourceError;
     use async_trait::async_trait;
 
     use std::io;
