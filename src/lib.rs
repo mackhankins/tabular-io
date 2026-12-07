@@ -61,5 +61,8 @@ pub use export_error::{ExportAbort, ExportOutcome, ExportReport};
 
 mod csv_export;
 
+#[cfg(feature = "xlsx-export")]
+mod xlsx_export;
+
 pub mod export_runner;
 pub use export_runner::ExportRunner;

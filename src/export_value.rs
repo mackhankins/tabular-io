@@ -17,13 +17,11 @@ pub enum ExportValue {
 
 /// 2^53 — the largest magnitude an f64 represents exactly. Integers beyond this
 /// are written as text in XLSX to avoid silent precision loss.
-#[allow(dead_code)] // consumed by xlsx_export (Task 8)
 pub(crate) const XLSX_INT_EXACT_LIMIT: i128 = 1 << 53;
 
 /// Excel's usable date window. The writer's serial-0 epoch is 1899-12-31 and its
 /// chrono conversion does no range check, so we validate here and fall back to
 /// ISO text outside this inclusive interval.
-#[allow(dead_code)] // consumed by xlsx_export (Task 8)
 pub(crate) fn date_in_xlsx_range(d: &NaiveDate) -> bool {
     let min = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
     let max = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap();
