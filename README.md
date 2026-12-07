@@ -12,9 +12,6 @@ against existing records, and writes them through a sink you control — in
 chunks, with live progress and optional sharding. It has no ORM or web-framework
 dependency, so it drops into any application.
 
-> Export support (CSV/XLSX/…) is on the roadmap — the crate is named for tabular
-> data in **and** out.
-
 ## Features
 
 - **Sources** — CSV (charset detection + delimiter auto-detection) and XLSX
@@ -119,10 +116,53 @@ Complete, runnable examples live in the crate's tests — `src/runner.rs` exerci
 the full CSV and XLSX pipelines end to end, and each module's `#[cfg(test)]`
 block documents its own behavior.
 
+## Exporting
+
+The inverse pipeline pulls records from your store and serializes them. Declare an
+`Exporter` of columns — each a key, a header, and a closure that reads the value
+off your row type — and a `RowSource` that yields pages of records:
+
+```rust,ignore
+use async_trait::async_trait;
+use tabular_io::{ExportRunner, Exporter, RowSource, SourceError};
+
+struct Contact { name: String, email: String }
+struct Contacts(Vec<Contact>);
+
+#[async_trait]
+impl RowSource<Contact> for Contacts {
+    async fn next_chunk(&mut self) -> Result<Vec<Contact>, SourceError> {
+        Ok(std::mem::take(&mut self.0)) // page from your DB here
+    }
+}
+
+let exporter = Exporter::<Contact>::new()
+    .column("name", "Name", |c| c.name.as_str().into())
+    .column("email", "Email", |c| c.email.as_str().into());
+
+// CSV streams page-by-page into any AsyncWrite:
+let report = ExportRunner::new(&exporter, &mut source).run_csv(&mut out).await?;
+
+// XLSX (default `xlsx-export` feature) builds a workbook off the async executor
+// and requires an active Tokio runtime:
+let report = ExportRunner::new(&exporter, &mut source).run_xlsx(&mut out, "Contacts").await?;
+```
+
+Typed `ExportValue`s map to native XLSX cells (numbers, booleans, dates); CSV
+renders them as text. Disable the `xlsx-export` feature for a CSV-only build.
+
+A full runnable version is in `examples/export_contacts.rs` (`cargo run --example
+export_contacts`).
+
+### Security: CSV formula injection
+
+**Security — CSV formula injection.** `tabular-io` writes CSV fields verbatim; it does **not** prefix or escape values beginning with `=`, `+`, `-`, or `@`. If you export untrusted data as CSV and users open it in a spreadsheet app, such a value can be interpreted as a formula ("CSV injection"). Escaping by default would corrupt legitimate data (negative numbers, phone numbers, strings meant to contain `=`) and break re-import round-tripping, so mitigation is left to the caller — e.g. prefix risky values with a leading apostrophe inside your column extractor, or export XLSX, whose string cells are not evaluated as formulas.
+
 ## Status
 
 `0.2.x`. The import pipeline is stable and covered by an extensive test suite;
-export support is planned. Sources are currently read fully into memory (the
+CSV and XLSX export now ship (`ExportRunner::run_csv` / `run_xlsx`), also covered
+by an extensive test suite. Sources are currently read fully into memory (the
 runner accepts an `AsyncRead`, so streaming is a future refinement).
 
 ### Migrating from 0.1
