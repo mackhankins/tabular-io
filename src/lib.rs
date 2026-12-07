@@ -46,3 +46,23 @@ pub use resolve::{Resolution, Resolve, ResolvingSink};
 
 pub mod upsert;
 pub use upsert::{Upsert, UpsertSink};
+
+pub mod export_value;
+pub use export_value::ExportValue;
+
+pub mod exporter;
+pub use exporter::{ExportColumn, Exporter};
+
+pub mod export_source;
+pub use export_source::{RowSource, SourceError};
+
+pub mod export_error;
+pub use export_error::{ExportAbort, ExportOutcome, ExportReport};
+
+mod csv_export;
+
+#[cfg(feature = "xlsx-export")]
+mod xlsx_export;
+
+pub mod export_runner;
+pub use export_runner::ExportRunner;

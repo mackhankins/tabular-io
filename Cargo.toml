@@ -19,6 +19,11 @@ csv = "1"
 encoding_rs = "0.8"
 regex = "1"
 tokio = { version = "1", features = ["io-util"] }
+rust_xlsxwriter = { version = "0.92", optional = true, features = ["chrono"] }
+
+[features]
+default = ["xlsx-export"]
+xlsx-export = ["dep:rust_xlsxwriter", "tokio/rt"]
 
 [dev-dependencies]
 rust_xlsxwriter = "0.92"
