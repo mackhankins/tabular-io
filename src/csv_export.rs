@@ -169,4 +169,96 @@ mod tests {
             assert!(!is_plain_number(s), "expected {s:?} to NOT be a plain number");
         }
     }
+
+    #[test]
+    fn escapes_control_and_fullwidth_and_bare_minus() {
+        let mut enc = CsvEncoder::new(true);
+        let page = enc
+            .encode_page(&[
+                rec(vec![ExportValue::Text("\t=2+5".into())]),
+                rec(vec![ExportValue::Text("\rx".into())]),
+                rec(vec![ExportValue::Text("＝cmd".into())]),
+                rec(vec![ExportValue::Text("-".into())]),
+                rec(vec![ExportValue::Text("5".into())]),
+                rec(vec![ExportValue::Text("-5".into())]),
+            ])
+            .unwrap();
+
+        // The CSV writer outputs each record as a single field followed by newline.
+        // Split by newline to get individual records. Since the terminator is \n,
+        // the final byte should be \n, so the last element after split is empty.
+        let mut records = Vec::new();
+        let mut current = Vec::new();
+        let mut i = 0;
+
+        while i < page.len() {
+            let b = page[i];
+            if b == b'\n' {
+                // End of record
+                if !current.is_empty() || i > 0 && page[i - 1] != b'\n' {
+                    records.push(current.clone());
+                    current.clear();
+                }
+            } else {
+                current.push(b);
+            }
+            i += 1;
+        }
+
+        // The fields may be quoted by the CSV writer if they contain special chars.
+        // We need to unquote them to get the actual values.
+        let unquote = |s: &str| -> String {
+            if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+                s[1..s.len() - 1].to_string()
+            } else {
+                s.to_string()
+            }
+        };
+
+        assert_eq!(records.len(), 6, "Expected 6 records, got {}", records.len());
+
+        for (i, rec) in records.iter().enumerate() {
+            let field = unquote(&String::from_utf8_lossy(rec));
+
+            match i {
+                0 => {
+                    // TAB-leading field → escaped with leading quote followed by tab
+                    let mut chars = field.chars();
+                    assert_eq!(
+                        chars.next(),
+                        Some('\''),
+                        "record 0 should start with '"
+                    );
+                    assert_eq!(chars.next(), Some('\t'), "record 0 should have tab as 2nd char");
+                }
+                1 => {
+                    // CR-leading field → escaped with leading quote followed by CR
+                    let mut chars = field.chars();
+                    assert_eq!(
+                        chars.next(),
+                        Some('\''),
+                        "record 1 should start with '"
+                    );
+                    assert_eq!(chars.next(), Some('\r'), "record 1 should have CR as 2nd char");
+                }
+                2 => {
+                    // Full-width equals → escaped with leading quote
+                    assert_eq!(field, "'＝cmd", "record 2 mismatch");
+                }
+                3 => {
+                    // Bare minus → escaped with leading quote
+                    assert_eq!(field, "'-", "record 3 mismatch");
+                }
+                4 => {
+                    // "5" → NOT escaped (plain number)
+                    assert_eq!(field, "5", "record 4 mismatch");
+                }
+                5 => {
+                    // "-5" → NOT escaped (plain number with sign)
+                    assert_eq!(field, "-5", "record 5 mismatch");
+                }
+                _ => panic!("unexpected record index {}", i),
+            }
+        }
+    }
 }
