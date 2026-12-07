@@ -281,7 +281,7 @@ mod tests {
         fn poll_write(mut self: Pin<&mut Self>, _cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
             let remaining = self.accept.saturating_sub(self.written);
             if remaining == 0 {
-                return Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, "write fail")));
+                return Poll::Ready(Err(io::Error::other("write fail")));
             }
             let n = data.len().min(remaining);
             self.buf.extend_from_slice(&data[..n]);
@@ -290,7 +290,7 @@ mod tests {
         }
         fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             if self.fail_flush {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, "flush fail")))
+                Poll::Ready(Err(io::Error::other("flush fail")))
             } else {
                 Poll::Ready(Ok(()))
             }
@@ -533,11 +533,9 @@ mod tests {
             let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
             let mut cx = Context::from_waker(&waker);
             let mut fut = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
-            loop {
-                match fut.as_mut().poll(&mut cx) {
-                    Poll::Ready(v) => return v,
-                    Poll::Pending => panic!("run_xlsx suspended without a runtime; expected an immediate Execution abort"),
-                }
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(v) => v,
+                Poll::Pending => panic!("run_xlsx suspended without a runtime; expected an immediate Execution abort"),
             }
         }
     }

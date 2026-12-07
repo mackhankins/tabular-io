@@ -4,16 +4,11 @@ use crate::export_value::{date_in_xlsx_range, ExportValue, XLSX_INT_EXACT_LIMIT}
 use crate::exporter::ExportRecord;
 
 /// XLSX supports 1,048,576 rows total; one is the header, leaving this many data rows.
-// Used by `run_xlsx` (gated on "xlsx-export"); this module itself is not
-// feature-gated, so without the feature this const is genuinely unused.
-#[cfg_attr(not(feature = "xlsx-export"), allow(dead_code))]
 pub(crate) const MAX_XLSX_DATA_ROWS: usize = 1_048_575;
 
 /// Build a single-sheet XLSX workbook in memory and serialize it to bytes.
 /// Synchronous (the runner calls this inside `spawn_blocking`). Errors are strings
 /// carrying row/column context so an aborted report can name the offending cell.
-// Used by `run_xlsx` (gated on "xlsx-export"); see note on MAX_XLSX_DATA_ROWS above.
-#[cfg_attr(not(feature = "xlsx-export"), allow(dead_code))]
 pub(crate) fn build_workbook(
     headers: &[String],
     keys: &[String],
@@ -76,14 +71,14 @@ fn write_cell(
             if f.is_finite() {
                 ws.write_number(row, col, *f).map(|_| ())
             } else {
-                ws.write_string(row, col, &ExportValue::Float(*f).to_csv_field()).map(|_| ())
+                ws.write_string(row, col, ExportValue::Float(*f).to_csv_field()).map(|_| ())
             }
         }
         ExportValue::Date(d) => {
             if date_in_xlsx_range(d) {
                 ws.write_date_with_format(row, col, *d, date_fmt).map(|_| ())
             } else {
-                ws.write_string(row, col, &d.format("%Y-%m-%d").to_string()).map(|_| ())
+                ws.write_string(row, col, d.format("%Y-%m-%d").to_string()).map(|_| ())
             }
         }
         ExportValue::DateTime(dt) => {
@@ -93,7 +88,7 @@ fn write_cell(
             if date_in_xlsx_range(&dt.date()) {
                 ws.write_datetime_with_format(row, col, dt, datetime_fmt).map(|_| ())
             } else {
-                ws.write_string(row, col, &dt.format("%Y-%m-%d %H:%M:%S").to_string()).map(|_| ())
+                ws.write_string(row, col, dt.format("%Y-%m-%d %H:%M:%S").to_string()).map(|_| ())
             }
         }
     }
