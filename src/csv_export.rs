@@ -2,16 +2,13 @@ use crate::exporter::ExportRecord;
 
 /// Synchronous CSV encoder. The runner owns all async writes; this only turns
 /// headers/records into byte buffers using the `csv` crate's quoting.
-#[allow(dead_code)] // consumed by the export runner (Task 6)
 pub(crate) struct CsvEncoder;
 
 impl CsvEncoder {
-    #[allow(dead_code)] // consumed by the export runner (Task 6)
     pub(crate) fn new() -> Self {
         CsvEncoder
     }
 
-    #[allow(dead_code)] // consumed by the export runner (Task 6)
     pub(crate) fn encode_header(&mut self, headers: &[&str]) -> Result<Vec<u8>, csv::Error> {
         let mut w = csv::WriterBuilder::new()
             .terminator(csv::Terminator::Any(b'\n'))
@@ -22,7 +19,6 @@ impl CsvEncoder {
         w.into_inner().map_err(|e| csv::Error::from(e.into_error()))
     }
 
-    #[allow(dead_code)] // consumed by the export runner (Task 6)
     pub(crate) fn encode_page(&mut self, records: &[ExportRecord]) -> Result<Vec<u8>, csv::Error> {
         let mut w = csv::WriterBuilder::new()
             .terminator(csv::Terminator::Any(b'\n'))

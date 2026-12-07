@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use tabular_io::{ExportRunner, ExportValue, Exporter, RowSource, SourceError};
+use tabular_io::{ExportRunner, Exporter, RowSource, SourceError};
 
 struct Contact { name: String, email: String }
 
@@ -30,6 +30,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     print!("{}", String::from_utf8(csv)?);
     println!("rows_flushed={} outcome={:?}", report.rows_flushed, report.outcome);
-    let _ = ExportValue::Null; // referenced for the public re-export
     Ok(())
 }

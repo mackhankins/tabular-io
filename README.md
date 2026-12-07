@@ -156,7 +156,7 @@ export_contacts`).
 
 ### Security: CSV formula injection
 
-**Security — CSV formula injection.** `tabular-io` writes CSV fields verbatim; it does **not** prefix or escape values beginning with `=`, `+`, `-`, or `@`. If you export untrusted data as CSV and users open it in a spreadsheet app, such a value can be interpreted as a formula ("CSV injection"). Escaping by default would corrupt legitimate data (negative numbers, phone numbers, strings meant to contain `=`) and break re-import round-tripping, so mitigation is left to the caller — e.g. prefix risky values with a leading apostrophe inside your column extractor, or export XLSX, whose string cells are not evaluated as formulas.
+`tabular-io` writes CSV fields verbatim; it does **not** prefix or escape values beginning with `=`, `+`, `-`, or `@`. If you export untrusted data as CSV and users open it in a spreadsheet app, such a value can be interpreted as a formula ("CSV injection"). Escaping by default would corrupt legitimate data (negative numbers, phone numbers, strings meant to contain `=`) and break re-import round-tripping, so mitigation is left to the caller — e.g. prefix risky values with a leading apostrophe inside your column extractor, or export XLSX, whose string cells are not evaluated as formulas.
 
 ## Status
 

@@ -72,6 +72,7 @@ impl<'a, T: Send> ExportRunner<'a, T> {
 
             let buf = match enc.encode_page(&records) {
                 Ok(b) => b,
+                // Effectively unreachable: uniform field counts + in-memory UTF-8 encoding. Handled defensively.
                 Err(e) => {
                     report_progress(progress, total).await;
                     return Ok(aborted(total, rows_flushed, format!("csv encode failed: {e}")));
