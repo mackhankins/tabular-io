@@ -52,3 +52,6 @@ pub use export_value::ExportValue;
 
 pub mod exporter;
 pub use exporter::{ExportColumn, Exporter};
+
+pub mod export_source;
+pub use export_source::{RowSource, SourceError};
