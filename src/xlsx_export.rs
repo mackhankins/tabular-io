@@ -4,13 +4,16 @@ use crate::export_value::{date_in_xlsx_range, ExportValue, XLSX_INT_EXACT_LIMIT}
 use crate::exporter::ExportRecord;
 
 /// XLSX supports 1,048,576 rows total; one is the header, leaving this many data rows.
-#[allow(dead_code)] // consumed by run_xlsx (Task 9)
+// Used by `run_xlsx` (gated on "xlsx-export"); this module itself is not
+// feature-gated, so without the feature this const is genuinely unused.
+#[cfg_attr(not(feature = "xlsx-export"), allow(dead_code))]
 pub(crate) const MAX_XLSX_DATA_ROWS: usize = 1_048_575;
 
 /// Build a single-sheet XLSX workbook in memory and serialize it to bytes.
 /// Synchronous (the runner calls this inside `spawn_blocking`). Errors are strings
 /// carrying row/column context so an aborted report can name the offending cell.
-#[allow(dead_code)] // consumed by run_xlsx (Task 9)
+// Used by `run_xlsx` (gated on "xlsx-export"); see note on MAX_XLSX_DATA_ROWS above.
+#[cfg_attr(not(feature = "xlsx-export"), allow(dead_code))]
 pub(crate) fn build_workbook(
     headers: &[String],
     keys: &[String],

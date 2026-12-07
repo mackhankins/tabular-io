@@ -125,6 +125,101 @@ fn aborted(total: u64, rows_flushed: u64, reason: String) -> ExportReport {
     }
 }
 
+#[cfg(feature = "xlsx-export")]
+impl<'a, T: Send> ExportRunner<'a, T> {
+    pub async fn run_xlsx<W>(self, out: &mut W, sheet: &str) -> Result<ExportReport, ExportAbort>
+    where
+        W: AsyncWrite + Unpin + Send + ?Sized,
+    {
+        let ExportRunner { exporter, source, progress } = self;
+        exporter.freeze().map_err(ExportAbort::Definition)?;
+
+        // XLSX hard limits, checked before touching the source.
+        const MAX_COLS: usize = 16_384;
+        if exporter.column_count() > MAX_COLS {
+            return Err(ExportAbort::Definition(format!(
+                "xlsx supports at most {MAX_COLS} columns"
+            )));
+        }
+        // Full sheet-name validation (length, forbidden chars, leading/trailing
+        // apostrophes) BEFORE consuming the source — a bad name is a preflight
+        // Definition abort, not a late Aborted report.
+        rust_xlsxwriter::utility::check_sheet_name(sheet)
+            .map_err(|e| ExportAbort::Definition(format!("invalid xlsx sheet name: {e}")))?;
+
+        // spawn_blocking needs a runtime; fail cleanly instead of panicking later.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(ExportAbort::Execution(
+                "run_xlsx requires an active Tokio runtime".to_owned(),
+            ));
+        }
+
+        let tick_every = progress.map(|(_, n)| n).unwrap_or(usize::MAX);
+        let progress = progress.map(|(p, _)| p);
+
+        // Collect + render all records (XLSX is whole-file). Borrows dropped here.
+        let headers: Vec<String> = exporter.headers().iter().map(|h| h.to_string()).collect();
+        let keys = exporter.column_keys();
+        let mut records = Vec::new();
+        let mut since_tick = 0usize;
+        loop {
+            let page = match source.next_chunk().await {
+                Ok(p) => p,
+                Err(e) => {
+                    report_progress(progress, records.len() as u64).await;
+                    return Ok(aborted(records.len() as u64, 0, e.to_string()));
+                }
+            };
+            if page.is_empty() {
+                break;
+            }
+            since_tick += page.len();
+            records.extend(page.iter().map(|r| exporter.render(r)));
+            if since_tick >= tick_every {
+                since_tick = 0;
+                report_progress(progress, records.len() as u64).await;
+            }
+        }
+        let total = records.len() as u64;
+
+        let sheet_owned = sheet.to_owned();
+        let built = tokio::task::spawn_blocking(move || {
+            crate::xlsx_export::build_workbook(&headers, &keys, &records, &sheet_owned)
+        })
+        .await;
+
+        let buf = match built {
+            Ok(Ok(buf)) => buf,
+            Ok(Err(reason)) => {
+                report_progress(progress, total).await;
+                return Ok(aborted(total, 0, reason));
+            }
+            Err(join) => {
+                report_progress(progress, total).await;
+                return Ok(aborted(total, 0, format!("xlsx task failed: {join}")));
+            }
+        };
+
+        if let Err(e) = out.write_all(&buf).await {
+            report_progress(progress, total).await;
+            return Ok(aborted(total, 0, format!("write failed: {e}")));
+        }
+        if let Err(e) = out.flush().await {
+            // write_all(&buf) fully succeeded, so every row is accepted.
+            report_progress(progress, total).await;
+            return Ok(aborted(total, total, format!("flush failed: {e}")));
+        }
+
+        report_progress(progress, total).await;
+        Ok(ExportReport {
+            total,
+            rows_flushed: total,
+            bytes_written: Some(buf.len() as u64),
+            outcome: ExportOutcome::Completed,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +428,117 @@ mod tests {
         }
         assert_eq!(report.rows_flushed, 2);
         assert_eq!(report.total, 2);
+    }
+
+    #[cfg(feature = "xlsx-export")]
+    mod xlsx {
+        use super::*;
+        use calamine::{Data, Reader, Xlsx};
+        use std::io::Cursor;
+
+        #[tokio::test]
+        async fn exports_xlsx_completed() {
+            let exp = exporter();
+            let mut src = two_user_source();
+            let mut out: Vec<u8> = Vec::new();
+            let report = ExportRunner::new(&exp, &mut src)
+                .run_xlsx(&mut out, "People")
+                .await
+                .unwrap();
+            assert_eq!(report.outcome, ExportOutcome::Completed);
+            assert_eq!(report.rows_flushed, 2);
+
+            let mut wb: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(out)).unwrap();
+            let range = wb.worksheet_range("People").unwrap();
+            let rows: Vec<_> = range.rows().map(|r| r.to_vec()).collect();
+            assert_eq!(rows[0][0], Data::String("Name".into()));
+            assert_eq!(rows[1][0], Data::String("Ada".into()));
+            assert_eq!(rows[1][1], Data::Float(36.0));
+        }
+
+        #[tokio::test]
+        async fn invalid_sheet_name_aborts_before_source() {
+            let exp = exporter();
+            let mut src = two_user_source();
+            let mut out: Vec<u8> = Vec::new();
+            let err = ExportRunner::new(&exp, &mut src)
+                .run_xlsx(&mut out, "bad/name")
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ExportAbort::Definition(_)));
+            assert_eq!(src.calls, 0); // source never consumed
+        }
+
+        #[tokio::test]
+        async fn write_failure_reports_zero_rows() {
+            let exp = exporter();
+            let mut src = two_user_source();
+            let mut out = FailingWriter::new(10, false); // accept a few bytes, then fail
+            let report = ExportRunner::new(&exp, &mut src)
+                .run_xlsx(&mut out, "People")
+                .await
+                .unwrap();
+            assert!(matches!(report.outcome, ExportOutcome::Aborted { rows_flushed: 0, .. }));
+            assert_eq!(report.rows_flushed, 0);
+            assert_eq!(report.total, 2);
+        }
+
+        #[tokio::test]
+        async fn flush_failure_retains_rows() {
+            let exp = exporter();
+            let mut src = two_user_source();
+            let mut out = FailingWriter::new(usize::MAX, true); // buffer accepted, flush fails
+            let report = ExportRunner::new(&exp, &mut src)
+                .run_xlsx(&mut out, "People")
+                .await
+                .unwrap();
+            match report.outcome {
+                ExportOutcome::Aborted { rows_flushed, reason } => {
+                    assert_eq!(rows_flushed, 2);
+                    assert!(reason.contains("flush"));
+                }
+                other => panic!("expected Aborted, got {other:?}"),
+            }
+            assert_eq!(report.rows_flushed, 2);
+        }
+
+        // run_xlsx requires a Tokio runtime; a plain #[test] has none. The preflight
+        // returns before any real await suspends, so a poll-once driver resolves it.
+        #[test]
+        fn no_runtime_is_execution_abort() {
+            let exp = exporter();
+            let mut src = VecSource { pages: vec![] };
+            let mut out: Vec<u8> = Vec::new();
+            let res = futures_lite_block(ExportRunner::new(&exp, &mut src).run_xlsx(&mut out, "S"));
+            assert!(matches!(res, Err(ExportAbort::Execution(_))));
+        }
+
+        // Compile-time guard: run_xlsx's future must be Send with a !Sync source.
+        #[allow(dead_code)]
+        fn assert_run_xlsx_future_send() {
+            fn is_send<F: Send>(_: F) {}
+            let exp = exporter();
+            let mut src = NotSyncSource { pages: vec![], _calls: std::cell::Cell::new(0) };
+            let mut out: Vec<u8> = Vec::new();
+            is_send(async move {
+                let _ = ExportRunner::new(&exp, &mut src).run_xlsx(&mut out, "S").await;
+            });
+        }
+
+        fn futures_lite_block<F: std::future::Future>(mut fut: F) -> F::Output {
+            use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+            fn noop(_: *const ()) {}
+            fn clone(_: *const ()) -> RawWaker { RawWaker::new(std::ptr::null(), &VT) }
+            static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(v) => return v,
+                    Poll::Pending => panic!("run_xlsx suspended without a runtime; expected an immediate Execution abort"),
+                }
+            }
+        }
     }
 }
