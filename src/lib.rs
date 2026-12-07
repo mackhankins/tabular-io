@@ -49,3 +49,6 @@ pub use upsert::{Upsert, UpsertSink};
 
 pub mod export_value;
 pub use export_value::ExportValue;
+
+pub mod exporter;
+pub use exporter::{ExportColumn, Exporter};
