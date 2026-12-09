@@ -1,6 +1,6 @@
 [package]
 name = "tabular-io"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "A framework-agnostic, declarative engine for importing tabular data (CSV & XLSX): column mapping, typed coercion, validation, match/resolve, and chunked upserts."
@@ -26,5 +26,5 @@ default = ["xlsx-export"]
 xlsx-export = ["dep:rust_xlsxwriter", "tokio/rt"]
 
 [dev-dependencies]
-rust_xlsxwriter = "0.92"
+rust_xlsxwriter = { version = "0.92", features = ["chrono"] }
 tokio = { version = "1", features = ["io-util", "macros", "rt"] }

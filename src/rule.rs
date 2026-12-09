@@ -74,10 +74,7 @@ mod tests {
     use crate::coercer::{Cell, CellContext};
 
     fn cell(s: &str) -> Cell {
-        Cell {
-            canonical: s.into(),
-            raw: s.into(),
-        }
+        Cell::text(s, s)
     }
     fn ctx() -> CellContext<'static> {
         CellContext { field_key: "f" }
