@@ -1,13 +1,41 @@
-//! `tabular-io` — a framework-agnostic, declarative engine for importing tabular
-//! data (CSV & XLSX): column mapping, typed coercion, validation, match/resolve,
-//! and chunked upserts. See the [README](https://github.com/mackhankins/tabular-io)
-//! for an overview; `runner` has end-to-end examples in its tests.
+//! `tabular-io` — a framework-agnostic, declarative engine for moving tabular
+//! data (CSV & XLSX) in and out of your application.
+//!
+//! # Import
+//!
+//! Column mapping, typed coercion, validation, match/resolve, and chunked
+//! upserts. Declare an [`Importer`] (the target shape) and a [`RowSink`] (where
+//! rows go), then drive a source through an [`ImportRunner`]. Built-in coercers
+//! are [`Text`], [`Email`], and the typed [`Int`], [`Float`], [`Bool`], [`Date`],
+//! and [`DateTime`] (read back off the row with [`CoercedRow::int`],
+//! [`CoercedRow::date`], etc.); supply your own via [`ImportField::coercer`].
+//! Structural rules are [`MinLength`], [`MaxLength`], [`OneOf`], and [`Pattern`].
+//!
+//! # Export
+//!
+//! The inverse pipeline. Declare an [`Exporter`] of columns and a [`RowSource`]
+//! that pages records, then serialize through an [`ExportRunner`]
+//! ([`ExportRunner::run_csv`] / [`ExportRunner::run_xlsx`]). Typed
+//! [`ExportValue`]s map to native XLSX cells; CSV renders them as text.
+//!
+//! # Feature flags
+//!
+//! - `xlsx-export` *(default)* — enables [`ExportRunner::run_xlsx`]; pulls in
+//!   `rust_xlsxwriter` and `tokio/rt`. Disable it for a CSV-only export build.
+//!
+//! # Memory
+//!
+//! Import reads the whole source into memory before coercing; CSV export truly
+//! streams page-by-page; XLSX export buffers the full workbook. See the
+//! [README](https://github.com/mackhankins/tabular-io) and `ROADMAP.md` for
+//! status and planned work. The `runner` module's tests are runnable
+//! end-to-end examples.
 
 pub mod error;
 pub use error::{CellError, ImportAbort, ImportError, RowErrors, SinkError, Stage};
 
 pub mod coercer;
-pub use coercer::{Cell, CellContext, Coercer, Email, Text};
+pub use coercer::{Bool, Cell, CellContext, CellValue, Coercer, Date, DateTime, Email, Float, Int, Text};
 
 pub mod rule;
 pub use rule::{MaxLength, MinLength, OneOf, Pattern, StructuralRule};

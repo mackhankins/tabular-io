@@ -483,6 +483,255 @@ mod tests {
         assert_eq!(sink.rows.lock().unwrap().len(), 2);
     }
 
+    // --- Typed import e2e ---------------------------------------------------
+
+    struct TypedImporter;
+    impl Importer for TypedImporter {
+        fn fields(&self) -> Vec<ImportField> {
+            vec![
+                ImportField::make("name").text().required().guess(["name"]),
+                ImportField::make("age").int().required().guess(["age"]),
+                ImportField::make("price").float().guess(["price"]),
+                ImportField::make("active").bool().guess(["active"]),
+                ImportField::make("dob").date().guess(["dob"]),
+                ImportField::make("seen").datetime().guess(["seen"]),
+            ]
+        }
+    }
+
+    type TypedRow = (i64, f64, bool, chrono::NaiveDate, chrono::NaiveDateTime);
+
+    #[derive(Default)]
+    struct TypedSink {
+        rows: Mutex<Vec<TypedRow>>,
+    }
+    #[async_trait]
+    impl RowSink for TypedSink {
+        async fn write(&self, row: CoercedRow) -> Result<RowOutcome, SinkError> {
+            self.rows.lock().unwrap().push((
+                row.int("age").unwrap(),
+                row.float("price").unwrap(),
+                row.bool("active").unwrap(),
+                row.date("dob").unwrap(),
+                row.datetime("seen").unwrap(),
+            ));
+            Ok(RowOutcome::Created)
+        }
+    }
+
+    #[tokio::test]
+    async fn csv_typed_fields_round_trip_into_sink() {
+        let importer = TypedImporter;
+        let sink = TypedSink::default();
+        let runner = ImportRunner::new(&importer, &sink);
+        let csv = "name,age,price,active,dob,seen\n\
+                   Ann,42,9.5,true,1981-09-13,2020-01-02 03:04:05\n\
+                   Bad,notanumber,9.5,true,1981-09-13,2020-01-02 03:04:05\n";
+        let report = runner.run_csv(csv.as_bytes(), None).await.unwrap();
+
+        assert_eq!(report.created, 1);
+        assert_eq!(report.failed_count, 1); // the non-numeric `age` is rejected
+        let rows = sink.rows.lock().unwrap();
+        assert_eq!(
+            rows[0],
+            (
+                42,
+                9.5,
+                true,
+                chrono::NaiveDate::from_ymd_opt(1981, 9, 13).unwrap(),
+                chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
+                    .unwrap()
+                    .and_hms_opt(3, 4, 5)
+                    .unwrap(),
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn xlsx_native_typed_cells_import_as_typed() {
+        use rust_xlsxwriter::{Format, Workbook};
+
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("T").unwrap();
+        for (c, h) in ["name", "age", "price", "active", "dob", "seen"].iter().enumerate() {
+            ws.write_string(0, c as u16, *h).unwrap();
+        }
+        ws.write_string(1, 0, "Ann").unwrap();
+        ws.write_number(1, 1, 42.0).unwrap();
+        ws.write_number(1, 2, 9.5).unwrap();
+        ws.write_boolean(1, 3, true).unwrap();
+        let dfmt = Format::new().set_num_format("yyyy-mm-dd");
+        ws.write_with_format(1, 4, &chrono::NaiveDate::from_ymd_opt(1981, 9, 13).unwrap(), &dfmt)
+            .unwrap();
+        let dtfmt = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+        let seen = chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
+            .unwrap()
+            .and_hms_opt(3, 4, 5)
+            .unwrap();
+        ws.write_with_format(1, 5, &seen, &dtfmt).unwrap();
+        let bytes = wb.save_to_buffer().unwrap();
+
+        let importer = TypedImporter;
+        let sink = TypedSink::default();
+        let runner = ImportRunner::new(&importer, &sink);
+        let report = runner.run_xlsx(&bytes, "T", None).await.unwrap();
+
+        assert_eq!(report.created, 1);
+        let rows = sink.rows.lock().unwrap();
+        assert_eq!(
+            rows[0],
+            (
+                42,
+                9.5,
+                true,
+                chrono::NaiveDate::from_ymd_opt(1981, 9, 13).unwrap(),
+                seen
+            )
+        );
+    }
+
+    /// A native XLSX midnight timestamp renders date-only, so `.date()` reads it;
+    /// and a custom chrono format imports an ISO-8601 `T` string via `.datetime_format`.
+    #[tokio::test]
+    async fn xlsx_midnight_via_date_and_iso_t_via_datetime_format() {
+        use rust_xlsxwriter::{Format, Workbook};
+
+        struct Imp;
+        impl Importer for Imp {
+            fn fields(&self) -> Vec<ImportField> {
+                vec![
+                    ImportField::make("d").date().guess(["d"]),
+                    ImportField::make("ts")
+                        .datetime_format("%Y-%m-%dT%H:%M:%S")
+                        .guess(["ts"]),
+                ]
+            }
+        }
+        #[derive(Default)]
+        struct S {
+            got: Mutex<Vec<(chrono::NaiveDate, chrono::NaiveDateTime)>>,
+        }
+        #[async_trait]
+        impl RowSink for S {
+            async fn write(&self, row: CoercedRow) -> Result<RowOutcome, SinkError> {
+                self.got
+                    .lock()
+                    .unwrap()
+                    .push((row.date("d").unwrap(), row.datetime("ts").unwrap()));
+                Ok(RowOutcome::Created)
+            }
+        }
+
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("T").unwrap();
+        ws.write_string(0, 0, "d").unwrap();
+        ws.write_string(0, 1, "ts").unwrap();
+        // Native midnight datetime → calamine renders it date-only.
+        let dtfmt = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+        let midnight = chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        ws.write_with_format(1, 0, &midnight, &dtfmt).unwrap();
+        // ISO-8601 'T' string read with a custom datetime format.
+        ws.write_string(1, 1, "2020-01-02T03:04:05").unwrap();
+        let bytes = wb.save_to_buffer().unwrap();
+
+        let sink = S::default();
+        let report = ImportRunner::new(&Imp, &sink)
+            .run_xlsx(&bytes, "T", None)
+            .await
+            .unwrap();
+
+        assert_eq!(report.created, 1);
+        let got = sink.got.lock().unwrap();
+        let d = chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap();
+        assert_eq!(got[0].0, d);
+        assert_eq!(got[0].1, d.and_hms_opt(3, 4, 5).unwrap());
+    }
+
+    /// The documented escape hatch for a mixed XLSX timestamp column: calamine
+    /// renders a midnight timestamp date-only (`YYYY-MM-DD`) and a non-midnight one
+    /// as `YYYY-MM-DD HH:MM:SS`. A date-only string cannot parse into a
+    /// `NaiveDateTime`, so this custom coercer tries the datetime format, then falls
+    /// back to a bare date at midnight.
+    struct FlexDateTime;
+    impl crate::coercer::Coercer for FlexDateTime {
+        fn coerce(
+            &self,
+            raw: &str,
+            _ctx: &crate::coercer::CellContext<'_>,
+        ) -> Result<crate::coercer::Cell, crate::error::CellError> {
+            let s = raw.trim();
+            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+                return Ok(crate::coercer::Cell::datetime(dt, raw));
+            }
+            if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                return Ok(crate::coercer::Cell::datetime(d.and_hms_opt(0, 0, 0).unwrap(), raw));
+            }
+            Err(crate::error::CellError::new(
+                "datetime.invalid",
+                "not a date or datetime",
+            ))
+        }
+    }
+
+    struct FlexImporter;
+    impl Importer for FlexImporter {
+        fn fields(&self) -> Vec<ImportField> {
+            vec![
+                ImportField::make("ts")
+                    .coercer(std::sync::Arc::new(FlexDateTime))
+                    .guess(["ts"]),
+            ]
+        }
+    }
+
+    #[derive(Default)]
+    struct DateTimeSink {
+        seen: Mutex<Vec<chrono::NaiveDateTime>>,
+    }
+    #[async_trait]
+    impl RowSink for DateTimeSink {
+        async fn write(&self, row: CoercedRow) -> Result<RowOutcome, SinkError> {
+            self.seen.lock().unwrap().push(row.datetime("ts").unwrap());
+            Ok(RowOutcome::Created)
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_midnight_timestamp_column_via_fallback_coercer() {
+        use rust_xlsxwriter::{Format, Workbook};
+
+        // A worksheet with two *native* timestamps in one column: one non-midnight
+        // (calamine renders `YYYY-MM-DD HH:MM:SS`) and one at midnight (calamine
+        // renders date-only `YYYY-MM-DD`). The fallback coercer must handle both.
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("T").unwrap();
+        ws.write_string(0, 0, "ts").unwrap();
+        let dtfmt = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+        let d = chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap();
+        ws.write_with_format(1, 0, &d.and_hms_opt(3, 4, 5).unwrap(), &dtfmt)
+            .unwrap();
+        ws.write_with_format(2, 0, &d.and_hms_opt(0, 0, 0).unwrap(), &dtfmt)
+            .unwrap();
+        let bytes = wb.save_to_buffer().unwrap();
+
+        let sink = DateTimeSink::default();
+        let report = ImportRunner::new(&FlexImporter, &sink)
+            .run_xlsx(&bytes, "T", None)
+            .await
+            .unwrap();
+
+        assert_eq!(report.created, 2);
+        let seen = sink.seen.lock().unwrap();
+        assert_eq!(seen[0], d.and_hms_opt(3, 4, 5).unwrap());
+        assert_eq!(seen[1], d.and_hms_opt(0, 0, 0).unwrap()); // midnight supplied by fallback
+    }
+
     #[derive(Default)]
     struct Recorder {
         snaps: Mutex<Vec<ProgressSnapshot>>,

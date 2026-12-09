@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::coercer::Coercer;
+use crate::coercer::{Bool, Coercer, Date, DateTime, Float, Int};
 use crate::rule::StructuralRule;
 
 pub type FieldKey = String;
@@ -45,6 +45,41 @@ impl ImportField {
     }
     pub fn email(mut self) -> Self {
         self.kind = FieldKind::Email;
+        self
+    }
+    /// Coerce this field to an `i64` (see [`Int`]).
+    pub fn int(mut self) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(Int));
+        self
+    }
+    /// Coerce this field to a finite `f64` (see [`Float`]).
+    pub fn float(mut self) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(Float));
+        self
+    }
+    /// Coerce this field to a `bool` (see [`Bool`]).
+    pub fn bool(mut self) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(Bool));
+        self
+    }
+    /// Coerce this field to a `NaiveDate` using the ISO `%Y-%m-%d` format.
+    pub fn date(mut self) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(Date::new()));
+        self
+    }
+    /// Coerce this field to a `NaiveDate` using a custom chrono format string.
+    pub fn date_format(mut self, format: impl Into<String>) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(Date::with_format(format)));
+        self
+    }
+    /// Coerce this field to a `NaiveDateTime` using the ISO `%Y-%m-%d %H:%M:%S` format.
+    pub fn datetime(mut self) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(DateTime::new()));
+        self
+    }
+    /// Coerce this field to a `NaiveDateTime` using a custom chrono format string.
+    pub fn datetime_format(mut self, format: impl Into<String>) -> Self {
+        self.kind = FieldKind::Custom(Arc::new(DateTime::with_format(format)));
         self
     }
     pub fn coercer(mut self, c: Arc<dyn Coercer>) -> Self {
@@ -114,5 +149,57 @@ mod tests {
         assert_eq!(f.guesses(), &["e-mail".to_string(), "email address".to_string()]);
         assert_eq!(f.rules.len(), 1);
         assert!(matches!(f.kind, FieldKind::Email));
+    }
+
+    use crate::coercer::{CellContext, CellValue};
+
+    fn run(f: &ImportField, raw: &str) -> CellValue {
+        let FieldKind::Custom(c) = &f.kind else {
+            panic!("expected a Custom coercer");
+        };
+        c.coerce(raw, &CellContext { field_key: f.key() }).unwrap().value
+    }
+
+    #[test]
+    fn typed_builders_install_working_coercers() {
+        assert!(matches!(run(&ImportField::make("n").int(), "42"), CellValue::Int(42)));
+        assert!(matches!(
+            run(&ImportField::make("n").float(), "4.2"),
+            CellValue::Float(_)
+        ));
+        assert!(matches!(
+            run(&ImportField::make("n").bool(), "1"),
+            CellValue::Bool(true)
+        ));
+        assert!(matches!(
+            run(&ImportField::make("n").date(), "2020-01-02"),
+            CellValue::Date(_)
+        ));
+        assert!(matches!(
+            run(&ImportField::make("n").datetime(), "2020-01-02 03:04:05"),
+            CellValue::DateTime(_)
+        ));
+        assert_eq!(
+            run(&ImportField::make("n").date_format("%m/%d/%Y"), "01/02/2020"),
+            CellValue::Date(chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap())
+        );
+        assert!(matches!(
+            run(
+                &ImportField::make("n").datetime_format("%m/%d/%Y %H:%M"),
+                "01/02/2020 03:04"
+            ),
+            CellValue::DateTime(_)
+        ));
+    }
+
+    #[test]
+    fn last_coercer_builder_wins() {
+        // A later `.text()` reverts to Text kind.
+        assert!(matches!(ImportField::make("n").int().text().kind, FieldKind::Text));
+        // A later `.int()` installs the Custom coercer.
+        assert!(matches!(
+            run(&ImportField::make("n").text().int(), "5"),
+            CellValue::Int(5)
+        ));
     }
 }

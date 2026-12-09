@@ -20,9 +20,11 @@ dependency, so it drops into any application.
 - **Declarative fields** — describe the target shape once (`ImportField`,
   `Importer`); the engine maps source columns to fields (`auto_map`,
   `build_map`, header normalization).
-- **Typed coercion & validation** — pluggable `Coercer`s (`Text`, `Email`, …)
-  and structural rules (`MinLength`, `MaxLength`, `OneOf`, `Pattern`, …) with
-  per-cell error reporting.
+- **Typed coercion & validation** — built-in `Coercer`s (`Text`, `Email`, and
+  typed `Int`, `Float`, `Bool`, `Date`, `DateTime`) or your own via
+  `ImportField::coercer`, plus structural rules (`MinLength`, `MaxLength`,
+  `OneOf`, `Pattern`) with per-cell error reporting. Typed cells are read back
+  off the row with `row.int(..)`, `row.date(..)`, etc.
 - **Match / resolve / upsert** — declare match keys (`MatchField`), reconcile
   rows against existing records (`Resolve`, `ResolvingSink`), and upsert through
   `UpsertSink`.
@@ -43,7 +45,7 @@ dependency, so it drops into any application.
 
 ```toml
 [dependencies]
-tabular-io = "0.2"
+tabular-io = "0.3"
 async-trait = "0.1"
 ```
 
@@ -116,6 +118,59 @@ Complete, runnable examples live in the crate's tests — `src/runner.rs` exerci
 the full CSV and XLSX pipelines end to end, and each module's `#[cfg(test)]`
 block documents its own behavior.
 
+### Typed fields
+
+Coercion is opt-in per field. Freeform columns stay on `.text()` (anything passes
+through, trimmed). Declare a typed coercer when you want a value parsed, validated,
+and read back typed:
+
+```rust,ignore
+use tabular_io::ImportField;
+
+ImportField::make("age").int();                 // i64
+ImportField::make("price").float();             // finite f64
+ImportField::make("active").bool();             // true/false/1/0, case-insensitive
+ImportField::make("signup").date();             // ISO %Y-%m-%d
+ImportField::make("born").date_format("%m/%d/%Y");
+ImportField::make("seen").datetime();           // ISO %Y-%m-%d %H:%M:%S
+```
+
+In the sink, read typed values straight off the row — no re-parsing:
+
+```rust,ignore
+let age: Option<i64> = row.int("age");
+let signup = row.date("signup");                // Option<NaiveDate>
+```
+
+Typed accessors return `None` if the key is absent or the cell is a different type.
+Dates/datetimes normalize to ISO internally regardless of input format, so values
+round-trip cleanly to export.
+
+> **Mixed XLSX timestamp columns.** A spreadsheet timestamp that lands exactly on
+> midnight is rendered date-only, so a single `.datetime()` can't cover a column
+> that mixes midnight and non-midnight values (a date-only string can't parse into
+> a `NaiveDateTime`). Use a small custom `Coercer` that falls back to midnight:
+>
+> ```rust,ignore
+> use tabular_io::{Cell, CellContext, Coercer, CellError};
+> use chrono::{NaiveDate, NaiveDateTime};
+>
+> struct FlexDateTime;
+> impl Coercer for FlexDateTime {
+>     fn coerce(&self, raw: &str, _ctx: &CellContext<'_>) -> Result<Cell, CellError> {
+>         let s = raw.trim();
+>         if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+>             return Ok(Cell::datetime(dt, raw));
+>         }
+>         if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+>             return Ok(Cell::datetime(d.and_hms_opt(0, 0, 0).unwrap(), raw));
+>         }
+>         Err(CellError::new("datetime.invalid", "not a date or datetime"))
+>     }
+> }
+> // field: ImportField::make("ts").coercer(std::sync::Arc::new(FlexDateTime))
+> ```
+
 ## Exporting
 
 The inverse pipeline pulls records from your store and serializes them. Declare an
@@ -162,10 +217,33 @@ Call `Exporter::escape_csv_formulas(true)` to turn it on. When enabled, a CSV fi
 
 ## Status
 
-`0.2.x`. The import pipeline is stable and covered by an extensive test suite;
+`0.3.x`. The import pipeline is stable and covered by an extensive test suite;
 CSV and XLSX export now ship (`ExportRunner::run_csv` / `run_xlsx`), also covered
-by an extensive test suite. Sources are currently read fully into memory (the
-runner accepts an `AsyncRead`, so streaming is a future refinement).
+by an extensive test suite.
+
+**Memory & streaming.** The three paths differ in how much they hold in memory:
+
+- *Import* reads and decodes the entire source into memory before coercing. The
+  runner accepts an `AsyncRead`, so row-by-row streaming is a planned refinement.
+- *CSV export* truly streams — each page from your `RowSource` is written and
+  flushed without accumulating the full output.
+- *XLSX export* buffers the whole workbook off-thread before writing it, a
+  constraint of the underlying writer.
+
+**Typed values.** Both directions carry native typed cells: export via
+`ExportValue`, and import via opt-in typed coercers (`Int`, `Float`, `Bool`,
+`Date`, `DateTime`) read back with `row.int(..)` / `row.date(..)` / etc. One gap
+remains — `ExportValue::UInt` has no import counterpart, so values above
+`i64::MAX` don't round-trip through `row.int(..)`. See [ROADMAP.md](./ROADMAP.md)
+for the full backlog.
+
+### Migrating from 0.2
+
+`Cell` gained a `value: CellValue` field (the typed value, `CellValue::Text` for
+string coercers) and dropped its `Eq` derive (`f64` is not `Eq`). Build cells with
+the constructors — `Cell::text(canonical, raw)` or the typed `Cell::int` /
+`float` / `bool` / `date` / `datetime` — instead of a struct literal. Code that
+destructured `Cell` exhaustively or relied on `Cell: Eq` needs updating.
 
 ### Migrating from 0.1
 
